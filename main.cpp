@@ -6,6 +6,8 @@
 #include <string>
 #include <thread>
 
+#include "resource.h"
+
 namespace {
 
 constexpr wchar_t kWindowClassName[] = L"KeyboardEmuWindowClass";
@@ -13,6 +15,8 @@ constexpr int kButtonId = 1001;
 constexpr int kStatusId = 1002;
 constexpr UINT kStatusUpdateMessage = WM_APP + 1;
 constexpr UINT kTypingFinishedMessage = WM_APP + 2;
+constexpr DWORD kKeyEventDelayMs = 8;
+constexpr DWORD kCharacterDelayMs = 12;
 
 HWND g_button = nullptr;
 HWND g_status = nullptr;
@@ -27,20 +31,21 @@ void SendKeyEvent(WORD vk, DWORD flags) {
     input.ki.wVk = vk;
     input.ki.dwFlags = flags;
     SendInput(1, &input, sizeof(INPUT));
+    Sleep(kKeyEventDelayMs);
+}
+
+void SendUnicodeKeyEvent(wchar_t ch, DWORD flags) {
+    INPUT input = {};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wScan = ch;
+    input.ki.dwFlags = KEYEVENTF_UNICODE | flags;
+    SendInput(1, &input, sizeof(INPUT));
+    Sleep(kKeyEventDelayMs);
 }
 
 void SendUnicodeChar(wchar_t ch) {
-    INPUT inputs[2] = {};
-
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].ki.wScan = ch;
-    inputs[0].ki.dwFlags = KEYEVENTF_UNICODE;
-
-    inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wScan = ch;
-    inputs[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-
-    SendInput(2, inputs, sizeof(INPUT));
+    SendUnicodeKeyEvent(ch, 0);
+    SendUnicodeKeyEvent(ch, KEYEVENTF_KEYUP);
 }
 
 bool SendVirtualKeyChar(wchar_t ch) {
@@ -111,6 +116,7 @@ void SendText(const std::wstring& text) {
         if (!SendVirtualKeyChar(ch)) {
             SendUnicodeChar(ch);
         }
+        Sleep(kCharacterDelayMs);
     }
 }
 
@@ -140,7 +146,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
     case WM_CREATE: {
         g_button = CreateWindowW(
             L"BUTTON",
-            L"Type Clipboard After 3 Seconds",
+            L"Type Now",
             WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
             20, 20, 260, 36,
             window,
@@ -193,21 +199,24 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
-    WNDCLASSW wc = {};
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WindowProc;
     wc.hInstance = instance;
     wc.lpszClassName = kWindowClassName;
+    wc.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
 
-    if (!RegisterClassW(&wc)) {
+    if (!RegisterClassExW(&wc)) {
         return 0;
     }
 
     HWND window = CreateWindowExW(
         0,
         kWindowClassName,
-        L"KeyboardEmu",
+        L"AutoType",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 370, 155,
         nullptr,
@@ -220,6 +229,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         return 0;
     }
 
+    SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
+    SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
     ShowWindow(window, show_command);
 
     MSG msg = {};
