@@ -13,42 +13,73 @@ namespace {
 constexpr wchar_t kWindowClassName[] = L"KeyboardEmuWindowClass";
 constexpr int kButtonId = 1001;
 constexpr int kStatusId = 1002;
+constexpr int kKeyDelayInputId = 1003;
+constexpr int kCharacterDelayInputId = 1004;
+constexpr int kCountdownInputId = 1005;
 constexpr UINT kStatusUpdateMessage = WM_APP + 1;
 constexpr UINT kTypingFinishedMessage = WM_APP + 2;
-constexpr DWORD kKeyEventDelayMs = 8;
-constexpr DWORD kCharacterDelayMs = 12;
+constexpr DWORD kDefaultKeyEventDelayMs = 8;
+constexpr DWORD kDefaultCharacterDelayMs = 12;
+constexpr DWORD kDefaultCountdownSeconds = 3;
+constexpr UINT kMaximumDelayMs = 1000;
+constexpr UINT kMaximumCountdownSeconds = 300;
 
 HWND g_button = nullptr;
 HWND g_status = nullptr;
+HFONT g_label_font = nullptr;
+
+struct TypingTiming {
+    DWORD key_event_delay_ms;
+    DWORD character_delay_ms;
+};
+
+std::wstring CountdownStatus(DWORD seconds) {
+    return L"Waiting " + std::to_wstring(seconds) + L" seconds. Focus the target window.";
+}
 
 HMENU ControlId(int id) {
     return reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
 }
 
-void SendKeyEvent(WORD vk, DWORD flags) {
+void CreateLabelFont(HWND window) {
+    HDC dc = GetDC(window);
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSY);
+    ReleaseDC(window, dc);
+
+    LOGFONTW font = {};
+    GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(font), &font);
+    font.lfHeight = -MulDiv(7, dpi, 72);
+    g_label_font = CreateFontIndirectW(&font);
+}
+
+void ApplyLabelFont(HWND label) {
+    SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(g_label_font), TRUE);
+}
+
+void SendKeyEvent(WORD vk, DWORD flags, DWORD delay_ms) {
     INPUT input = {};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = vk;
     input.ki.dwFlags = flags;
     SendInput(1, &input, sizeof(INPUT));
-    Sleep(kKeyEventDelayMs);
+    Sleep(delay_ms);
 }
 
-void SendUnicodeKeyEvent(wchar_t ch, DWORD flags) {
+void SendUnicodeKeyEvent(wchar_t ch, DWORD flags, DWORD delay_ms) {
     INPUT input = {};
     input.type = INPUT_KEYBOARD;
     input.ki.wScan = ch;
     input.ki.dwFlags = KEYEVENTF_UNICODE | flags;
     SendInput(1, &input, sizeof(INPUT));
-    Sleep(kKeyEventDelayMs);
+    Sleep(delay_ms);
 }
 
-void SendUnicodeChar(wchar_t ch) {
-    SendUnicodeKeyEvent(ch, 0);
-    SendUnicodeKeyEvent(ch, KEYEVENTF_KEYUP);
+void SendUnicodeChar(wchar_t ch, const TypingTiming& timing) {
+    SendUnicodeKeyEvent(ch, 0, timing.key_event_delay_ms);
+    SendUnicodeKeyEvent(ch, KEYEVENTF_KEYUP, timing.key_event_delay_ms);
 }
 
-bool SendVirtualKeyChar(wchar_t ch) {
+bool SendVirtualKeyChar(wchar_t ch, const TypingTiming& timing) {
     HKL layout = GetKeyboardLayout(0);
     SHORT mapping = VkKeyScanExW(ch, layout);
     if (mapping == -1) {
@@ -59,26 +90,26 @@ bool SendVirtualKeyChar(wchar_t ch) {
     const BYTE shift_state = HIBYTE(mapping);
 
     if (shift_state & 1) {
-        SendKeyEvent(VK_SHIFT, 0);
+        SendKeyEvent(VK_SHIFT, 0, timing.key_event_delay_ms);
     }
     if (shift_state & 2) {
-        SendKeyEvent(VK_CONTROL, 0);
+        SendKeyEvent(VK_CONTROL, 0, timing.key_event_delay_ms);
     }
     if (shift_state & 4) {
-        SendKeyEvent(VK_MENU, 0);
+        SendKeyEvent(VK_MENU, 0, timing.key_event_delay_ms);
     }
 
-    SendKeyEvent(vk, 0);
-    SendKeyEvent(vk, KEYEVENTF_KEYUP);
+    SendKeyEvent(vk, 0, timing.key_event_delay_ms);
+    SendKeyEvent(vk, KEYEVENTF_KEYUP, timing.key_event_delay_ms);
 
     if (shift_state & 4) {
-        SendKeyEvent(VK_MENU, KEYEVENTF_KEYUP);
+        SendKeyEvent(VK_MENU, KEYEVENTF_KEYUP, timing.key_event_delay_ms);
     }
     if (shift_state & 2) {
-        SendKeyEvent(VK_CONTROL, KEYEVENTF_KEYUP);
+        SendKeyEvent(VK_CONTROL, KEYEVENTF_KEYUP, timing.key_event_delay_ms);
     }
     if (shift_state & 1) {
-        SendKeyEvent(VK_SHIFT, KEYEVENTF_KEYUP);
+        SendKeyEvent(VK_SHIFT, KEYEVENTF_KEYUP, timing.key_event_delay_ms);
     }
 
     return true;
@@ -111,30 +142,53 @@ std::wstring GetClipboardText(HWND owner) {
     return text;
 }
 
-void SendText(const std::wstring& text) {
+void SendText(const std::wstring& text, const TypingTiming& timing) {
     for (wchar_t ch : text) {
-        if (!SendVirtualKeyChar(ch)) {
-            SendUnicodeChar(ch);
+        if (!SendVirtualKeyChar(ch, timing)) {
+            SendUnicodeChar(ch, timing);
         }
-        Sleep(kCharacterDelayMs);
+        Sleep(timing.character_delay_ms);
     }
+}
+
+DWORD GetDelay(HWND window, int control_id, DWORD default_value) {
+    BOOL converted = FALSE;
+    UINT value = GetDlgItemInt(window, control_id, &converted, FALSE);
+    if (!converted) {
+        return default_value;
+    }
+    return min(value, kMaximumDelayMs);
+}
+
+DWORD GetCountdownSeconds(HWND window) {
+    BOOL converted = FALSE;
+    UINT value = GetDlgItemInt(window, kCountdownInputId, &converted, FALSE);
+    if (!converted) {
+        return kDefaultCountdownSeconds;
+    }
+    return min(value, kMaximumCountdownSeconds);
 }
 
 void StartTypingSequence(HWND window) {
     EnableWindow(g_button, FALSE);
-    SetStatusText(g_status, L"Waiting 3 seconds. Focus the target window.");
+    const TypingTiming timing = {
+        GetDelay(window, kKeyDelayInputId, kDefaultKeyEventDelayMs),
+        GetDelay(window, kCharacterDelayInputId, kDefaultCharacterDelayMs),
+    };
+    const DWORD countdown_seconds = GetCountdownSeconds(window);
+    SetStatusText(g_status, CountdownStatus(countdown_seconds));
 
-    std::thread([window]() {
-        Sleep(1000);
-        PostMessageW(window, kStatusUpdateMessage, 0, reinterpret_cast<LPARAM>(new std::wstring(L"Waiting 2 seconds. Focus the target window.")));
+    std::thread([window, timing, countdown_seconds]() {
+        for (DWORD seconds = countdown_seconds; seconds > 0; --seconds) {
+            Sleep(1000);
+            if (seconds > 1) {
+                PostMessageW(window, kStatusUpdateMessage, 0, reinterpret_cast<LPARAM>(new std::wstring(CountdownStatus(seconds - 1))));
+            }
+        }
 
-        Sleep(1000);
-        PostMessageW(window, kStatusUpdateMessage, 0, reinterpret_cast<LPARAM>(new std::wstring(L"Waiting 1 second. Focus the target window.")));
-
-        Sleep(1000);
         std::wstring text = GetClipboardText(window);
         if (!text.empty()) {
-            SendText(text);
+            SendText(text, timing);
         }
 
         PostMessageW(window, kTypingFinishedMessage, static_cast<WPARAM>(text.empty()), 0);
@@ -144,11 +198,12 @@ void StartTypingSequence(HWND window) {
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_param) {
     switch (message) {
     case WM_CREATE: {
+        CreateLabelFont(window);
         g_button = CreateWindowW(
             L"BUTTON",
             L"Type Now",
-            WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
-            20, 20, 260, 36,
+            WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
+            12, 12, 240, 28,
             window,
             ControlId(kButtonId),
             nullptr,
@@ -159,9 +214,78 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
             L"STATIC",
             L"Ready.",
             WS_VISIBLE | WS_CHILD,
-            20, 72, 320, 24,
+            12, 142, 240, 18,
             window,
             ControlId(kStatusId),
+            nullptr,
+            nullptr
+        );
+
+        HWND label = CreateWindowW(
+            L"STATIC",
+            L"Countdown (seconds):",
+            WS_VISIBLE | WS_CHILD,
+            12, 52, 140, 20,
+            window,
+            nullptr,
+            nullptr,
+            nullptr
+        );
+        ApplyLabelFont(label);
+
+        CreateWindowW(
+            L"EDIT",
+            L"3",
+            WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
+            195, 50, 55, 22,
+            window,
+            ControlId(kCountdownInputId),
+            nullptr,
+            nullptr
+        );
+
+        label = CreateWindowW(
+            L"STATIC",
+            L"Key delay (ms):",
+            WS_VISIBLE | WS_CHILD,
+            12, 80, 120, 20,
+            window,
+            nullptr,
+            nullptr,
+            nullptr
+        );
+        ApplyLabelFont(label);
+
+        CreateWindowW(
+            L"EDIT",
+            L"8",
+            WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
+            195, 78, 55, 22,
+            window,
+            ControlId(kKeyDelayInputId),
+            nullptr,
+            nullptr
+        );
+
+        label = CreateWindowW(
+            L"STATIC",
+            L"Character delay (ms):",
+            WS_VISIBLE | WS_CHILD,
+            12, 108, 120, 20,
+            window,
+            nullptr,
+            nullptr,
+            nullptr
+        );
+        ApplyLabelFont(label);
+
+        CreateWindowW(
+            L"EDIT",
+            L"12",
+            WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
+            195, 106, 55, 22,
+            window,
+            ControlId(kCharacterDelayInputId),
             nullptr,
             nullptr
         );
@@ -188,7 +312,37 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
         }
         EnableWindow(g_button, TRUE);
         return 0;
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = reinterpret_cast<HDC>(w_param);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkColor(dc, RGB(0, 0, 0));
+        return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = reinterpret_cast<HDC>(w_param);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkColor(dc, RGB(0, 0, 0));
+        return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
+    }
+    case WM_DRAWITEM: {
+        const auto* draw = reinterpret_cast<const DRAWITEMSTRUCT*>(l_param);
+        if (!draw || draw->CtlID != kButtonId) {
+            return DefWindowProcW(window, message, w_param, l_param);
+        }
+
+        FillRect(draw->hDC, &draw->rcItem, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        FrameRect(draw->hDC, &draw->rcItem, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        SetBkMode(draw->hDC, TRANSPARENT);
+        SetTextColor(draw->hDC, (draw->itemState & ODS_DISABLED) ? RGB(128, 128, 128) : RGB(255, 255, 255));
+        DrawTextW(draw->hDC, L"Type Now", -1, const_cast<RECT*>(&draw->rcItem), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (draw->itemState & ODS_FOCUS) {
+            DrawFocusRect(draw->hDC, &draw->rcItem);
+        }
+        return TRUE;
+    }
     case WM_DESTROY:
+        DeleteObject(g_label_font);
+        g_label_font = nullptr;
         PostQuitMessage(0);
         return 0;
     default:
@@ -207,7 +361,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     wc.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
     wc.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
 
     if (!RegisterClassExW(&wc)) {
         return 0;
@@ -218,7 +372,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         kWindowClassName,
         L"AutoType",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 370, 155,
+        CW_USEDEFAULT, CW_USEDEFAULT, 275, 205,
         nullptr,
         nullptr,
         instance,

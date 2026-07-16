@@ -10,3 +10,5 @@ add_executable(KeyboardEmu WIN32
     app.rc
     main.cpp
 )
+
+target_link_libraries(KeyboardEmu PRIVATE user32 gdi32)
