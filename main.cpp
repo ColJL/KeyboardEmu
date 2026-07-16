@@ -37,6 +37,15 @@ std::wstring CountdownStatus(DWORD seconds) {
     return L"Waiting " + std::to_wstring(seconds) + L" seconds. Focus the target window.";
 }
 
+std::wstring GetSettingsFilePath() {
+    wchar_t executable_path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, executable_path, static_cast<DWORD>(std::size(executable_path)));
+
+    std::wstring path(executable_path);
+    const size_t directory_end = path.find_last_of(L"\\/");
+    return (directory_end == std::wstring::npos) ? L"AutoType.ini" : path.substr(0, directory_end + 1) + L"AutoType.ini";
+}
+
 HMENU ControlId(int id) {
     return reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
 }
@@ -169,6 +178,22 @@ DWORD GetCountdownSeconds(HWND window) {
     return min(value, kMaximumCountdownSeconds);
 }
 
+DWORD LoadSetting(const wchar_t* key, DWORD default_value, DWORD maximum_value) {
+    const std::wstring settings_path = GetSettingsFilePath();
+    return min(GetPrivateProfileIntW(L"Settings", key, default_value, settings_path.c_str()), maximum_value);
+}
+
+void SaveSettings(HWND window) {
+    const std::wstring settings_path = GetSettingsFilePath();
+    const std::wstring countdown = std::to_wstring(GetCountdownSeconds(window));
+    const std::wstring key_delay = std::to_wstring(GetDelay(window, kKeyDelayInputId, kDefaultKeyEventDelayMs));
+    const std::wstring character_delay = std::to_wstring(GetDelay(window, kCharacterDelayInputId, kDefaultCharacterDelayMs));
+
+    WritePrivateProfileStringW(L"Settings", L"CountdownSeconds", countdown.c_str(), settings_path.c_str());
+    WritePrivateProfileStringW(L"Settings", L"KeyDelayMs", key_delay.c_str(), settings_path.c_str());
+    WritePrivateProfileStringW(L"Settings", L"CharacterDelayMs", character_delay.c_str(), settings_path.c_str());
+}
+
 void StartTypingSequence(HWND window) {
     EnableWindow(g_button, FALSE);
     const TypingTiming timing = {
@@ -199,6 +224,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
     switch (message) {
     case WM_CREATE: {
         CreateLabelFont(window);
+        const std::wstring countdown = std::to_wstring(LoadSetting(L"CountdownSeconds", kDefaultCountdownSeconds, kMaximumCountdownSeconds));
+        const std::wstring key_delay = std::to_wstring(LoadSetting(L"KeyDelayMs", kDefaultKeyEventDelayMs, kMaximumDelayMs));
+        const std::wstring character_delay = std::to_wstring(LoadSetting(L"CharacterDelayMs", kDefaultCharacterDelayMs, kMaximumDelayMs));
         g_button = CreateWindowW(
             L"BUTTON",
             L"Type Now",
@@ -235,7 +263,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
 
         CreateWindowW(
             L"EDIT",
-            L"3",
+            countdown.c_str(),
             WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
             195, 50, 55, 22,
             window,
@@ -258,7 +286,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
 
         CreateWindowW(
             L"EDIT",
-            L"8",
+            key_delay.c_str(),
             WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
             195, 78, 55, 22,
             window,
@@ -281,7 +309,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
 
         CreateWindowW(
             L"EDIT",
-            L"12",
+            character_delay.c_str(),
             WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
             195, 106, 55, 22,
             window,
@@ -341,6 +369,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
         return TRUE;
     }
     case WM_DESTROY:
+        SaveSettings(window);
         DeleteObject(g_label_font);
         g_label_font = nullptr;
         PostQuitMessage(0);

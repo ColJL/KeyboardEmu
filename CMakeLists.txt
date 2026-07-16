@@ -11,4 +11,6 @@ add_executable(KeyboardEmu WIN32
     main.cpp
 )
 
+set_target_properties(KeyboardEmu PROPERTIES OUTPUT_NAME AutoType)
+
 target_link_libraries(KeyboardEmu PRIVATE user32 gdi32)
