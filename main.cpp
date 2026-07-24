@@ -16,6 +16,7 @@ constexpr int kStatusId = 1002;
 constexpr int kKeyDelayInputId = 1003;
 constexpr int kCharacterDelayInputId = 1004;
 constexpr int kCountdownInputId = 1005;
+constexpr int kAlwaysOnTopCheckboxId = 1006;
 constexpr UINT kStatusUpdateMessage = WM_APP + 1;
 constexpr UINT kTypingFinishedMessage = WM_APP + 2;
 constexpr DWORD kDefaultKeyEventDelayMs = 8;
@@ -26,7 +27,9 @@ constexpr UINT kMaximumCountdownSeconds = 300;
 
 HWND g_button = nullptr;
 HWND g_status = nullptr;
+HWND g_always_on_top_checkbox = nullptr;
 HFONT g_label_font = nullptr;
+bool g_always_on_top_enabled = false;
 
 struct TypingTiming {
     DWORD key_event_delay_ms;
@@ -152,7 +155,19 @@ std::wstring GetClipboardText(HWND owner) {
 }
 
 void SendText(const std::wstring& text, const TypingTiming& timing) {
-    for (wchar_t ch : text) {
+    for (size_t index = 0; index < text.size(); ++index) {
+        const wchar_t ch = text[index];
+        if (ch == L'\r' || ch == L'\n') {
+            // Text controls interpret an Enter keypress as their native line ending.
+            if (ch == L'\r' && index + 1 < text.size() && text[index + 1] == L'\n') {
+                ++index;
+            }
+            SendKeyEvent(VK_RETURN, 0, timing.key_event_delay_ms);
+            SendKeyEvent(VK_RETURN, KEYEVENTF_KEYUP, timing.key_event_delay_ms);
+            Sleep(timing.character_delay_ms);
+            continue;
+        }
+
         if (!SendVirtualKeyChar(ch, timing)) {
             SendUnicodeChar(ch, timing);
         }
@@ -188,10 +203,21 @@ void SaveSettings(HWND window) {
     const std::wstring countdown = std::to_wstring(GetCountdownSeconds(window));
     const std::wstring key_delay = std::to_wstring(GetDelay(window, kKeyDelayInputId, kDefaultKeyEventDelayMs));
     const std::wstring character_delay = std::to_wstring(GetDelay(window, kCharacterDelayInputId, kDefaultCharacterDelayMs));
+    const std::wstring always_on_top = std::to_wstring(g_always_on_top_enabled);
 
     WritePrivateProfileStringW(L"Settings", L"CountdownSeconds", countdown.c_str(), settings_path.c_str());
     WritePrivateProfileStringW(L"Settings", L"KeyDelayMs", key_delay.c_str(), settings_path.c_str());
     WritePrivateProfileStringW(L"Settings", L"CharacterDelayMs", character_delay.c_str(), settings_path.c_str());
+    WritePrivateProfileStringW(L"Settings", L"AlwaysOnTop", always_on_top.c_str(), settings_path.c_str());
+}
+
+void ApplyAlwaysOnTop(HWND window, bool enabled) {
+    SetWindowPos(
+        window,
+        enabled ? HWND_TOPMOST : HWND_NOTOPMOST,
+        0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+    );
 }
 
 void StartTypingSequence(HWND window) {
@@ -227,6 +253,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
         const std::wstring countdown = std::to_wstring(LoadSetting(L"CountdownSeconds", kDefaultCountdownSeconds, kMaximumCountdownSeconds));
         const std::wstring key_delay = std::to_wstring(LoadSetting(L"KeyDelayMs", kDefaultKeyEventDelayMs, kMaximumDelayMs));
         const std::wstring character_delay = std::to_wstring(LoadSetting(L"CharacterDelayMs", kDefaultCharacterDelayMs, kMaximumDelayMs));
+        g_always_on_top_enabled = LoadSetting(L"AlwaysOnTop", 0, 1) != 0;
         g_button = CreateWindowW(
             L"BUTTON",
             L"Type Now",
@@ -264,7 +291,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
         CreateWindowW(
             L"EDIT",
             countdown.c_str(),
-            WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
             195, 50, 55, 22,
             window,
             ControlId(kCountdownInputId),
@@ -287,7 +314,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
         CreateWindowW(
             L"EDIT",
             key_delay.c_str(),
-            WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
             195, 78, 55, 22,
             window,
             ControlId(kKeyDelayInputId),
@@ -310,18 +337,34 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
         CreateWindowW(
             L"EDIT",
             character_delay.c_str(),
-            WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT,
             195, 106, 55, 22,
             window,
             ControlId(kCharacterDelayInputId),
             nullptr,
             nullptr
         );
+        g_always_on_top_checkbox = CreateWindowW(
+            L"BUTTON",
+            L"Always on Top",
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW,
+            12, 170, 160, 22,
+            window,
+            ControlId(kAlwaysOnTopCheckboxId),
+            nullptr,
+            nullptr
+        );
+        ApplyAlwaysOnTop(window, g_always_on_top_enabled);
+        SetFocus(GetDlgItem(window, kCountdownInputId));
         return 0;
     }
     case WM_COMMAND:
         if (LOWORD(w_param) == kButtonId) {
             StartTypingSequence(window);
+        } else if (LOWORD(w_param) == kAlwaysOnTopCheckboxId && HIWORD(w_param) == BN_CLICKED) {
+            g_always_on_top_enabled = !g_always_on_top_enabled;
+            InvalidateRect(g_always_on_top_checkbox, nullptr, TRUE);
+            ApplyAlwaysOnTop(window, g_always_on_top_enabled);
         }
         return 0;
     case kStatusUpdateMessage: {
@@ -354,16 +397,28 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_
     }
     case WM_DRAWITEM: {
         const auto* draw = reinterpret_cast<const DRAWITEMSTRUCT*>(l_param);
-        if (!draw || draw->CtlID != kButtonId) {
+        if (!draw || (draw->CtlID != kButtonId && draw->CtlID != kAlwaysOnTopCheckboxId)) {
             return DefWindowProcW(window, message, w_param, l_param);
         }
 
         FillRect(draw->hDC, &draw->rcItem, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        FrameRect(draw->hDC, &draw->rcItem, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
         SetBkMode(draw->hDC, TRANSPARENT);
         SetTextColor(draw->hDC, (draw->itemState & ODS_DISABLED) ? RGB(128, 128, 128) : RGB(255, 255, 255));
-        DrawTextW(draw->hDC, L"Type Now", -1, const_cast<RECT*>(&draw->rcItem), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        if (draw->itemState & ODS_FOCUS) {
+        if (draw->CtlID == kButtonId) {
+            FrameRect(draw->hDC, &draw->rcItem, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+            DrawTextW(draw->hDC, L"Type Now", -1, const_cast<RECT*>(&draw->rcItem), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            RECT checkbox = {draw->rcItem.left, draw->rcItem.top + 3, draw->rcItem.left + 16, draw->rcItem.top + 19};
+            FrameRect(draw->hDC, &checkbox, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+            if (g_always_on_top_enabled) {
+                SetTextColor(draw->hDC, RGB(255, 255, 255));
+                DrawTextW(draw->hDC, L"X", -1, &checkbox, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            RECT text_area = draw->rcItem;
+            text_area.left += 24;
+            DrawTextW(draw->hDC, L"Always on Top", -1, &text_area, DT_VCENTER | DT_SINGLELINE);
+        }
+        if (draw->CtlID == kButtonId && (draw->itemState & ODS_FOCUS)) {
             DrawFocusRect(draw->hDC, &draw->rcItem);
         }
         return TRUE;
@@ -397,11 +452,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     }
 
     HWND window = CreateWindowExW(
-        0,
+        WS_EX_CONTROLPARENT,
         kWindowClassName,
         L"AutoType",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 275, 205,
+        CW_USEDEFAULT, CW_USEDEFAULT, 275, 235,
         nullptr,
         nullptr,
         instance,
@@ -418,8 +473,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
     MSG msg = {};
     while (GetMessageW(&msg, nullptr, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        if (!IsDialogMessageW(window, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
 
     return 0;
